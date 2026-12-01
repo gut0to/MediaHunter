@@ -67,7 +67,10 @@ test('pair, queue, recover an expired lease across restart, fence old workers an
     expect((await post('/jobs/' + first.id + '/cancel', {}, extension.token)).json()).toMatchObject({ state: 'canceled' });
     expect((await post(action + '/complete', { leaseId: next.leaseId }, agent.token)).statusCode).toBe(409);
     const history = await app.inject({ url: base + '/jobs', headers: { authorization: 'Bearer ' + extension.token } });
-    expect(history.json()).toMatchObject([{ id: first.id, state: 'canceled' }]);
+    expect(history.json()).toMatchObject([{ id: first.id, state: 'canceled', context: {
+      mediaType: 'image', delivery: 'direct', sourceOrigin: 'https://example.com', format: 'png',
+      width: 64, height: 48, agentId: agent.id, agentName: 'windows_agent', destinationProfileId: 'default',
+    } }]);
     expect(history.body).not.toContain('signature');
   } finally {
     await app.close();
