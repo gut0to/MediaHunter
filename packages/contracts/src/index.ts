@@ -35,6 +35,11 @@ export const jobInput = z.object({
   purpose: z.enum(['probe', 'download']).default('download'), requestedFormat: formatId.optional(), priority: jobPriority.default('normal'),
 });
 export const jobState = z.enum(['queued', 'leased', 'downloading', 'completed', 'failed', 'canceled', 'paused', 'rescan_required']);
+export const jobAction = z.enum(['pause', 'retry', 'cancel']);
+export const jobBulkInput = z.object({
+  ids: z.array(uuid).min(1).max(100).refine(ids => new Set(ids).size === ids.length),
+  action: jobAction,
+});
 export const failure = z.enum(['DOWNLOAD_FAILED', 'HTTP_ERROR', 'EXPIRED_URL', 'UNSAFE_SOURCE', 'INVALID_MEDIA', 'SIZE_LIMIT', 'DESTINATION_ERROR', 'LEASE_LOST', 'TOOL_UNAVAILABLE', 'PROTECTED_MEDIA', 'UNSUPPORTED_FORMAT']);
 export const bytes = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const jobContext = z.object({
@@ -56,6 +61,7 @@ export const job = z.object({ id: uuid, state: jobState, bytesDownloaded: bytes,
   createdAt: z.number().int().nonnegative(), updatedAt: z.number().int().nonnegative(),
   context: jobContext.optional(),
 });
+export const jobBulkResult = z.object({ updated: z.array(job).max(100) });
 export const agents = z.array(z.object({ id: uuid, name: z.string(), online: z.boolean(), profiles: z.array(profileId).max(20) }));
 export const scanResult = z.object({ id: uuid, candidateIds: z.array(uuid) });
 export const lease = z.object({
