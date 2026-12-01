@@ -102,3 +102,23 @@ test('changes priority only for queued jobs owned by the caller', async () => {
     fixture.store.db.close();
   }
 });
+
+test('applies bulk queue actions atomically and rolls back mixed eligibility', async () => {
+  const fixture = await setup();
+  try {
+    const first = await fixture.queue('normal');
+    const second = await fixture.queue('normal');
+    const paused = await fixture.post('/jobs/bulk', { ids: [first.id, second.id], action: 'pause' });
+    expect(paused.statusCode).toBe(200);
+    expect(paused.json<{ updated: { state: string }[] }>().updated.map(entry => entry.state)).toEqual(['paused', 'paused']);
+
+    await fixture.post('/jobs/' + second.id + '/retry', {});
+    const rejected = await fixture.post('/jobs/bulk', { ids: [first.id, second.id], action: 'retry' });
+    expect(rejected.statusCode).toBe(409);
+    const history = await fixture.app.inject({ url: '/api/v1/jobs', headers: { authorization: 'Bearer ' + 'a'.repeat(64) } });
+    expect(history.json<{ id: string; state: string }[]>().find(entry => entry.id === first.id)?.state).toBe('paused');
+  } finally {
+    await fixture.app.close();
+    fixture.store.db.close();
+  }
+});
