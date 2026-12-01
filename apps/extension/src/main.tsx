@@ -6,6 +6,7 @@ import { groupVariants } from './quality';
 import { DownloadsQueue } from './DownloadsQueue';
 import { historyCsv } from './history';
 import type { QueueAction } from './queue';
+import { sampleTransferRates, type TransferSample } from './telemetry';
 import { parseExtensionPreferences, preferencesForHub, preferencesWithHub, type ExtensionPreferenceStore } from './preferences';
 import './style.css';
 
@@ -52,8 +53,8 @@ function Popup() {
   const [devices, setDevices] = useState<Agent[]>([]);
   const [target, setTarget] = useState('');
   const [jobs, setJobs] = useState<Job[]>([]);
-  const [rates,setRates]=useState<Record<string,number>>({});
-  const previous=useRef<{time:number;jobs:Job[]}>({time:Date.now(),jobs:[]});
+  const [rates, setRates] = useState<Record<string, number>>({});
+  const previous = useRef<TransferSample>({ time: Date.now(), jobs: [], rates: {} });
   const [queued, setQueued] = useState<string[]>([]);
   const [keys] = useState(() => new Map<string, string>());
   const [online, setOnline] = useState(false);
@@ -152,12 +153,8 @@ function Popup() {
         setTarget(value => nextDevices.some(agent => agent.id === value) ? value : nextDevices[0]?.id ?? '');
         const nextJobs=job.array().parse(jobResponse);
         const time=Date.now();
-        const seconds=(time-previous.current.time)/1000;
-        setRates(Object.fromEntries(nextJobs.map(item=>{
-          const old=previous.current.jobs.find(entry=>entry.id===item.id);
-          return [item.id,old&&seconds>0?Math.max(0,(item.bytesDownloaded-old.bytesDownloaded)/seconds):0];
-        })));
-        previous.current={time,jobs:nextJobs};
+        previous.current = sampleTransferRates(previous.current, nextJobs, time);
+        setRates(previous.current.rates);
         setJobs(nextJobs);
       } catch {
         if (!closed) setOnline(false);
