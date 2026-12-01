@@ -34,6 +34,7 @@ export const jobInput = z.object({
   candidateId: uuid, targetAgentId: uuid, idempotencyKey: uuid, destinationProfileId: profileId.default('default'),
   purpose: z.enum(['probe', 'download']).default('download'), requestedFormat: formatId.optional(), priority: jobPriority.default('normal'),
 });
+export const jobTargetInput = z.object({ targetAgentId: uuid, destinationProfileId: profileId.default('default') });
 export const jobState = z.enum(['queued', 'leased', 'downloading', 'completed', 'failed', 'canceled', 'paused', 'rescan_required']);
 export const jobAction = z.enum(['pause', 'retry', 'cancel']);
 export const jobBulkInput = z.object({
