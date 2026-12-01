@@ -2,12 +2,14 @@ import { useEffect, useState } from 'react';
 import { canApplyQueueAction, eligibleQueueJobs, estimatedTimeRemaining, formatBytes, progressPercent, queueErrorDescription, queueFilterCount, queueFilters, queueJobContext, queueJobTitle, queueSorts, matchesQueueFilter, queuePriorityLabel, queueStateLabel, relativeTime, retryCountdown, searchQueueJob, sortQueueJobs, type QueueAction, type QueueFilter, type QueueJob, type QueueSort } from './queue';
 
 type Props = { jobs: QueueJob[]; rates?: Record<string, number>; online: boolean; busy: boolean;
+  agents: { id: string; name: string; online: boolean; profiles: string[] }[];
   onAction: (id: string, action: QueueAction) => void; onBulkAction: (ids: string[], action: QueueAction) => void;
   onPriority: (id: string, priority: QueueJob['priority']) => void;
+  onTarget: (id: string, agentId: string, profileId: string) => void;
   onOpen: (id: string, action: 'file' | 'folder') => void;
   onExport: (format: 'json' | 'csv') => void; onClear: () => void };
 
-export function DownloadsQueue({ jobs, rates = {}, online, busy, onAction, onBulkAction, onPriority, onOpen, onExport, onClear }: Props) {
+export function DownloadsQueue({ jobs, rates = {}, online, busy, agents, onAction, onBulkAction, onPriority, onTarget, onOpen, onExport, onClear }: Props) {
   const [filter, setFilter] = useState<QueueFilter>('active');
   const [sort, setSort] = useState<QueueSort>('recent');
   const [query, setQuery] = useState('');
@@ -94,6 +96,17 @@ export function DownloadsQueue({ jobs, rates = {}, online, busy, onAction, onBul
           value={entry.priority} disabled={busy || !online}
           onChange={event => onPriority(entry.id, event.target.value as QueueJob['priority'])}>
           <option value="high">High</option><option value="normal">Normal</option><option value="low">Low</option>
+        </select></label>}
+        {entry.context && ['queued', 'paused'].includes(entry.state) && <label>Destination<select
+          aria-label={`Destination for task ${entry.id.slice(0, 8)}`} disabled={busy || !online}
+          value={`${entry.context.agentId}:${entry.context.destinationProfileId}`}
+          onChange={event => {
+            const separator = event.target.value.indexOf(':');
+            onTarget(entry.id, event.target.value.slice(0, separator), event.target.value.slice(separator + 1));
+          }}>
+          {agents.flatMap(agent => agent.profiles.map(profile => <option key={`${agent.id}:${profile}`} value={`${agent.id}:${profile}`}>
+            {agent.name} / {profile}{agent.online ? '' : ' (offline)'}
+          </option>))}
         </select></label>}
         {(['pause', 'retry', 'cancel'] as const).filter(action => canApplyQueueAction(entry, action)).map(action => <button
         key={action} className={action === 'cancel' ? 'secondary' : undefined} disabled={busy || !online}

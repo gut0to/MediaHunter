@@ -338,6 +338,15 @@ function Popup() {
     });
   }
 
+  function applyTarget(id: string, targetAgentId: string, destinationProfileId: string) {
+    if (!connection) return;
+    void run(async () => {
+      const updated = job.parse(await api(connection, `/jobs/${id}/target`, { targetAgentId, destinationProfileId }));
+      setJobs(current => current.map(entry => entry.id === updated.id ? updated : entry));
+      setMessage('Download destination updated.');
+    });
+  }
+
   function requestOpen(id: string, action: 'file' | 'folder') {
     if (!connection) return;
     void run(async () => {
@@ -394,9 +403,9 @@ function Popup() {
         <option value="normal">Normal</option>
         <option value="low">Low</option>
       </select></label>
-      <DownloadsQueue jobs={jobs} rates={rates} online={online} busy={busy}
+      <DownloadsQueue jobs={jobs} rates={rates} online={online} busy={busy} agents={devices}
         onAction={(id, action) => applyQueueAction([id], action)}
-        onBulkAction={applyQueueAction} onPriority={applyPriority} onOpen={requestOpen} onExport={exportHistory} onClear={clearHistory} />
+        onBulkAction={applyQueueAction} onPriority={applyPriority} onTarget={applyTarget} onOpen={requestOpen} onExport={exportHistory} onClear={clearHistory} />
       <button className="secondary" onClick={() => setAdvanced(!advanced)} aria-expanded={advanced}>Capture options</button>
       {advanced && <section>
         <label>Extra media origins<input value={allowedHosts} onChange={event => setAllowedHosts(event.target.value)} placeholder="https://media.example.net" /></label>
