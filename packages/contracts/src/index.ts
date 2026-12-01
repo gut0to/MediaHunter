@@ -37,11 +37,25 @@ export const jobInput = z.object({
 export const jobState = z.enum(['queued', 'leased', 'downloading', 'completed', 'failed', 'canceled', 'paused', 'rescan_required']);
 export const failure = z.enum(['DOWNLOAD_FAILED', 'HTTP_ERROR', 'EXPIRED_URL', 'UNSAFE_SOURCE', 'INVALID_MEDIA', 'SIZE_LIMIT', 'DESTINATION_ERROR', 'LEASE_LOST', 'TOOL_UNAVAILABLE', 'PROTECTED_MEDIA', 'UNSUPPORTED_FORMAT']);
 export const bytes = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+export const jobContext = z.object({
+  mediaType: candidate.shape.mediaType,
+  delivery: deliveryType,
+  sourceOrigin: origin,
+  format: candidate.shape.format,
+  width: candidate.shape.width,
+  height: candidate.shape.height,
+  agentId: uuid,
+  agentName: z.string().trim().min(1).max(60),
+  agentOnline: z.boolean(),
+  destinationProfileId: profileId,
+});
 export const job = z.object({ id: uuid, state: jobState, bytesDownloaded: bytes, errorCode: failure.nullable(),
   totalBytes: bytes.nullable().optional(), purpose: z.enum(['probe', 'download']).optional(), formats: z.array(mediaFormat).max(100).optional(),
   priority: jobPriority.default('normal'), attempts: z.number().int().nonnegative().default(0),
   nextAttemptAt: z.number().int().nonnegative().nullable().default(null),
-  createdAt: z.number().int().nonnegative(), updatedAt: z.number().int().nonnegative() });
+  createdAt: z.number().int().nonnegative(), updatedAt: z.number().int().nonnegative(),
+  context: jobContext.optional(),
+});
 export const agents = z.array(z.object({ id: uuid, name: z.string(), online: z.boolean(), profiles: z.array(profileId).max(20) }));
 export const scanResult = z.object({ id: uuid, candidateIds: z.array(uuid) });
 export const lease = z.object({
