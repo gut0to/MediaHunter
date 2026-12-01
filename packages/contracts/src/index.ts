@@ -7,12 +7,13 @@ export const sourceUrl = z.url({ protocol: /^https?$/ }).max(8192).refine(value 
   return !url.username && !url.password && !url.hash;
 });
 export const origin = z.url({ protocol: /^https?$/ }).max(512).refine(value => new URL(value).origin === value);
+export const deliveryType = z.enum(['direct', 'hls', 'dash', 'site']);
 export const candidate = z.object({
   url: sourceUrl,
   mediaType: z.enum(['image', 'video']),
   source: z.enum(['dom', 'srcset', 'picture', 'metadata', 'css', 'performance', 'network', 'site']),
   groupKey: z.string().max(100).optional(),
-  delivery: z.enum(['direct', 'hls', 'dash', 'site']).optional(),
+  delivery: deliveryType.optional(),
   format: z.string().regex(/^[a-z0-9]{1,12}$/).nullable(),
   width: z.number().int().positive().max(100000).nullable(),
   height: z.number().int().positive().max(100000).nullable(),
@@ -49,7 +50,7 @@ export const lease = z.object({
   mediaType: candidate.shape.mediaType,
   url: sourceUrl,
   destinationProfileId: profileId,
-  delivery: z.enum(['direct', 'hls', 'dash', 'site']), purpose: z.enum(['download', 'probe']), requestedFormat: formatId.nullable(),
+  delivery: deliveryType, purpose: z.enum(['download', 'probe']), requestedFormat: formatId.nullable(),
 });
 export const leaseReport = z.object({ leaseId: uuid, bytesDownloaded: bytes.optional(), totalBytes: bytes.optional(), errorCode: failure.optional(), formats: z.array(mediaFormat).max(100).optional() });
 export const error = z.object({ code: z.string() });
