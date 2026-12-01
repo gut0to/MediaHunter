@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
-import { agents, candidate, claimInput, error, job, pairing, scanResult, uuid, type Candidate } from '@mediahunter/contracts';
+import { agents, candidate, claimInput, error, job, jobBulkResult, pairing, scanResult, uuid, type Candidate } from '@mediahunter/contracts';
 import { discover } from './discovery';
 import { groupVariants } from './quality';
 import { DownloadsQueue } from './DownloadsQueue';
@@ -321,11 +321,10 @@ function Popup() {
   function applyQueueAction(ids: string[], action: QueueAction) {
     if (!connection || !ids.length) return;
     void run(async () => {
-      const outcomes = await Promise.allSettled(ids.map(async id => job.parse(await api(connection, `/jobs/${id}/${action}`, {}))));
-      const updates = outcomes.flatMap(outcome => outcome.status === 'fulfilled' ? [outcome.value] : []);
-      if (updates.length) setJobs(current => current.map(entry => updates.find(update => update.id === entry.id) ?? entry));
-      const failed = outcomes.length - updates.length;
-      if (failed) throw new Error(`${failed} of ${outcomes.length} queue actions could not be completed.`);
+      const updates = ids.length === 1
+        ? [job.parse(await api(connection, `/jobs/${ids[0]}/${action}`, {}))]
+        : jobBulkResult.parse(await api(connection, '/jobs/bulk', { ids, action })).updated;
+      setJobs(current => current.map(entry => updates.find(update => update.id === entry.id) ?? entry));
       setMessage(ids.length === 1 ? 'Download updated.' : `${ids.length} downloads updated.`);
     });
   }
