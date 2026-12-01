@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { canApplyQueueAction, eligibleQueueJobs, estimatedTimeRemaining, formatBytes, progressPercent, queueErrorDescription, queueFilterCount, queueFilters, queueSorts, matchesQueueFilter, queuePriorityLabel, queueStateLabel, relativeTime, retryCountdown, searchQueueJob, sortQueueJobs, type QueueAction, type QueueFilter, type QueueJob, type QueueSort } from './queue';
+import { canApplyQueueAction, eligibleQueueJobs, estimatedTimeRemaining, formatBytes, progressPercent, queueErrorDescription, queueFilterCount, queueFilters, queueJobContext, queueJobTitle, queueSorts, matchesQueueFilter, queuePriorityLabel, queueStateLabel, relativeTime, retryCountdown, searchQueueJob, sortQueueJobs, type QueueAction, type QueueFilter, type QueueJob, type QueueSort } from './queue';
 
 type Props = { jobs: QueueJob[]; rates?: Record<string, number>; online: boolean; busy: boolean;
   onAction: (id: string, action: QueueAction) => void; onBulkAction: (ids: string[], action: QueueAction) => void;
@@ -68,8 +68,11 @@ export function DownloadsQueue({ jobs, rates = {}, online, busy, onAction, onBul
       {selectable.includes(entry) && <input type="checkbox" aria-label={`Select task ${entry.id.slice(0, 8)}`}
         checked={selectedIds.includes(entry.id)} onChange={event => setSelectedIds(current => event.target.checked ? [...current, entry.id] : current.filter(id => id !== entry.id))} />}
       <div className="queue-job-copy">
-        <strong>{queueStateLabel(entry)}</strong>
-        <small>{entry.id.slice(0, 8)} · {queuePriorityLabel(entry.priority)}{entry.attempts > 0 ? ` · Attempt ${entry.attempts} of 3` : ''}</small>
+        <strong>{queueJobTitle(entry)}</strong>
+        <small>{queueStateLabel(entry)} · {entry.id.slice(0, 8)} · {queuePriorityLabel(entry.priority)}{entry.attempts > 0 ? ` · Attempt ${entry.attempts} of 3` : ''}</small>
+        {queueJobContext(entry) && <small>{queueJobContext(entry)}</small>}
+        {entry.context && !entry.context.agentOnline && ['queued', 'leased', 'downloading'].includes(entry.state) &&
+          <small className="queue-warning">Target agent is offline. The download will wait.</small>}
         <small>Updated {relativeTime(entry.updatedAt)}</small>
         {retryCountdown(entry) && <small>{retryCountdown(entry)}</small>}
         {entry.state === 'downloading' && <>
