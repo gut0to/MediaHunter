@@ -47,6 +47,11 @@ test('pair, queue, recover an expired lease across restart, fence old workers an
     const input = { candidateId: candidateIds[0], targetAgentId: agent.id, idempotencyKey: randomUUID() };
     const added = await post('/jobs', input, extension.token);
     expect(added.statusCode).toBe(200);
+    const storedContext = store.db.prepare('SELECT source_origin,context_json FROM jobs WHERE id=?')
+      .get(added.json<{ id: string }>().id) as { source_origin: string; context_json: string };
+    expect(storedContext.source_origin).toBe('https://example.com');
+    expect(storedContext.context_json).toContain('"format":"png"');
+    expect(storedContext.context_json).not.toContain('signature=fixture');
     expect(await post('/jobs', input, extension.token)).toHaveProperty('body', added.body);
     const first = (await post('/agent/jobs/lease', { profiles: ['default'] }, agent.token)).json<{ id: string; leaseId: string; url: string }>();
     expect(first.url).toBe(url);

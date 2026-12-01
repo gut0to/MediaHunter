@@ -14,8 +14,7 @@ const publicJob = `id, state, bytes_downloaded AS bytesDownloaded, error_code AS
   total_bytes AS totalBytes, purpose, formats_json, priority, attempts, next_attempt_at AS nextAttemptAt,
   created AS createdAt, updated AS updatedAt, media_type AS contextMediaType, delivery AS contextDelivery,
   agent AS contextAgentId, destination_profile_id AS contextDestinationProfileId,
-  (SELECT s.page_origin FROM candidates c JOIN scans s ON s.id=c.scan_id WHERE c.id=jobs.candidate_id) AS contextSourceOrigin,
-  (SELECT c.metadata FROM candidates c WHERE c.id=jobs.candidate_id) AS contextMetadata,
+  source_origin AS contextSourceOrigin, context_json AS contextMetadata,
   (SELECT d.name FROM devices d WHERE d.id=jobs.agent) AS contextAgentName,
   (SELECT d.last_seen FROM devices d WHERE d.id=jobs.agent) AS contextAgentLastSeen`;
 
@@ -153,8 +152,8 @@ export async function buildApp(store: Store, allowedOrigins: string[] = [], now 
         return formatJob(existing);
       }
       const time = now();
-      const source = db.prepare(`SELECT c.metadata FROM candidates c JOIN scans s ON s.id=c.scan_id
-        WHERE c.id=? AND s.owner=? AND s.expires>?`).get(input.candidateId, owner, time) as { metadata: string } | undefined;
+      const source = db.prepare(`SELECT c.metadata,s.page_origin FROM candidates c JOIN scans s ON s.id=c.scan_id
+        WHERE c.id=? AND s.owner=? AND s.expires>?`).get(input.candidateId, owner, time) as { metadata: string; page_origin: string } | undefined;
       if (!source) throw new ApiError(404, 'SCAN_EXPIRED_OR_MISSING');
       const agent = db.prepare("SELECT profiles_json FROM devices WHERE id=? AND kind='windows_agent' AND revoked IS NULL").get(input.targetAgentId) as { profiles_json: string } | undefined;
       if (!agent) throw new ApiError(404, 'AGENT_NOT_FOUND');
@@ -168,10 +167,10 @@ export async function buildApp(store: Store, allowedOrigins: string[] = [], now 
       const count = db.prepare(`SELECT count(*) AS count FROM jobs WHERE owner=? AND state NOT IN ${terminal}`).get(owner) as { count: number };
       if (count.count >= 200) throw new ApiError(429, 'QUEUE_LIMIT');
       const id = randomUUID();
-      db.prepare(`INSERT INTO jobs (id,owner,agent,candidate_id,media_type,idempotency_key,created,updated,delivery,purpose,requested_format,destination_profile_id,priority)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, owner, input.targetAgentId, input.candidateId, metadata.mediaType,
+      db.prepare(`INSERT INTO jobs (id,owner,agent,candidate_id,media_type,idempotency_key,created,updated,delivery,purpose,requested_format,destination_profile_id,priority,source_origin,context_json)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, owner, input.targetAgentId, input.candidateId, metadata.mediaType,
           input.idempotencyKey, time, time, metadata.delivery ?? 'direct', input.purpose, input.requestedFormat ?? null,
-          input.destinationProfileId, input.priority);
+          input.destinationProfileId, input.priority, source.page_origin, source.metadata);
       return formatJob(db.prepare(`SELECT ${publicJob} FROM jobs WHERE id=?`).get(id));
     }).immediate();
   });
