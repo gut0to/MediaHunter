@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { job } from '@mediahunter/contracts';
-import { canApplyQueueAction, estimatedTimeRemaining, formatBytes, isActiveDownload, matchesQueueFilter, progressPercent, queueErrorDescription, queueStateLabel, relativeTime, searchQueueJob, sortQueueJobs, type QueueJob } from '../src/queue';
+import { canApplyQueueAction, estimatedTimeRemaining, formatBytes, isActiveDownload, matchesQueueFilter, progressPercent, queueErrorDescription, queueJobContext, queueJobTitle, queueStateLabel, relativeTime, searchQueueJob, sortQueueJobs, type QueueJob } from '../src/queue';
 
 function entry(state: QueueJob['state'], purpose: 'download' | 'probe' = 'download', errorCode: QueueJob['errorCode'] = null): QueueJob {
   return job.parse({ id: '00000000-0000-4000-8000-000000000001', state, bytesDownloaded: 0, totalBytes: null, purpose, errorCode,
@@ -34,6 +34,18 @@ test('queue views and search match state, purpose, and failure code', () => {
   expect(matchesQueueFilter(failed, 'completed')).toBe(false);
   expect(searchQueueJob(failed, 'http_error')).toBe(true);
   expect(searchQueueJob(failed, 'format probe')).toBe(false);
+});
+
+test('queue search and labels use safe source and destination context', () => {
+  const contextual = job.parse({ ...entry('queued'), context: {
+    mediaType: 'video', delivery: 'hls', sourceOrigin: 'https://media.example', format: 'm3u8', width: 1920, height: 1080,
+    agentId: '00000000-0000-4000-8000-000000000002', agentName: 'Living room', agentOnline: true,
+    destinationProfileId: 'videos',
+  } });
+  expect(searchQueueJob(contextual, 'living room')).toBe(true);
+  expect(searchQueueJob(contextual, 'media.example')).toBe(true);
+  expect(queueJobTitle(contextual)).toBe('Video from media.example');
+  expect(queueJobContext(contextual)).toBe('M3U8 · 1920 × 1080 · Living room / videos');
 });
 
 test('progress stays indeterminate when the Hub has no total size', () => {
