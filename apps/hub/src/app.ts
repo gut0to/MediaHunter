@@ -3,7 +3,7 @@ import Fastify, { type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
 import { z } from 'zod';
-import { agents, candidate, claimInput, job, jobBulkInput, jobBulkResult, jobInput, jobPriority, kind, lease, leaseReport, pairing, profileId, scanInput, scanResult, sourceUrl, uuid } from '@mediahunter/contracts';
+import { agents, candidate, claimInput, job, jobBulkInput, jobBulkResult, jobInput, jobPriority, jobTargetInput, kind, lease, leaseReport, pairing, profileId, scanInput, scanResult, sourceUrl, uuid } from '@mediahunter/contracts';
 import { hash, secret, type Store } from './store.ts';
 import { automaticRetryDelay, shouldRetryAutomatically } from './retry.ts';
 
@@ -198,6 +198,22 @@ export async function buildApp(store: Store, allowedOrigins: string[] = [], now 
     const changed = db.prepare("UPDATE jobs SET priority=?,updated=? WHERE id=? AND owner=? AND state IN ('queued','paused')")
       .run(priority, now(), id, owner);
     if (!changed.changes) throw new ApiError(409, 'JOB_PRIORITY_UNAVAILABLE');
+    return formatJob(db.prepare(`SELECT ${publicJob} FROM jobs WHERE id=?`).get(id));
+  });
+
+  app.post(path + '/jobs/:id/target', request => {
+    const owner = authenticate(request, 'extension');
+    const { id } = z.object({ id: uuid }).parse(request.params);
+    const input = jobTargetInput.parse(request.body);
+    const target = db.prepare("SELECT profiles_json FROM devices WHERE id=? AND kind='windows_agent' AND revoked IS NULL")
+      .get(input.targetAgentId) as { profiles_json: string } | undefined;
+    if (!target) throw new ApiError(404, 'AGENT_NOT_FOUND');
+    if (!z.array(profileId).parse(JSON.parse(target.profiles_json)).includes(input.destinationProfileId)) {
+      throw new ApiError(400, 'DESTINATION_NOT_AVAILABLE');
+    }
+    const changed = db.prepare("UPDATE jobs SET agent=?,destination_profile_id=?,updated=? WHERE id=? AND owner=? AND state IN ('queued','paused')")
+      .run(input.targetAgentId, input.destinationProfileId, now(), id, owner);
+    if (!changed.changes) throw new ApiError(409, 'JOB_TARGET_UNAVAILABLE');
     return formatJob(db.prepare(`SELECT ${publicJob} FROM jobs WHERE id=?`).get(id));
   });
 
