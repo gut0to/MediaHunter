@@ -2,9 +2,13 @@ packages:
   - apps/hub
   - apps/extension
   - packages/*
+allowBuilds:
+  better-sqlite3: set this to true or false
+  esbuild: set this to true or false
 onlyBuiltDependencies:
   - better-sqlite3
   - esbuild
 
 overrides:
   'minimatch@<11.0.1': 11.0.1
+  cross-spawn: 7.1.0
