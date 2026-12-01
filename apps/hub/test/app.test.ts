@@ -47,6 +47,11 @@ test('pair, queue, recover an expired lease across restart, fence old workers an
     const input = { candidateId: candidateIds[0], targetAgentId: agent.id, idempotencyKey: randomUUID() };
     const added = await post('/jobs', input, extension.token);
     expect(added.statusCode).toBe(200);
+    const storedContext = store.db.prepare('SELECT source_origin,context_json FROM jobs WHERE id=?')
+      .get(added.json<{ id: string }>().id) as { source_origin: string; context_json: string };
+    expect(storedContext.source_origin).toBe('https://example.com');
+    expect(storedContext.context_json).toContain('"format":"png"');
+    expect(storedContext.context_json).not.toContain('signature=fixture');
     expect(await post('/jobs', input, extension.token)).toHaveProperty('body', added.body);
     const first = (await post('/agent/jobs/lease', { profiles: ['default'] }, agent.token)).json<{ id: string; leaseId: string; url: string }>();
     expect(first.url).toBe(url);
@@ -67,7 +72,10 @@ test('pair, queue, recover an expired lease across restart, fence old workers an
     expect((await post('/jobs/' + first.id + '/cancel', {}, extension.token)).json()).toMatchObject({ state: 'canceled' });
     expect((await post(action + '/complete', { leaseId: next.leaseId }, agent.token)).statusCode).toBe(409);
     const history = await app.inject({ url: base + '/jobs', headers: { authorization: 'Bearer ' + extension.token } });
-    expect(history.json()).toMatchObject([{ id: first.id, state: 'canceled' }]);
+    expect(history.json()).toMatchObject([{ id: first.id, state: 'canceled', context: {
+      mediaType: 'image', delivery: 'direct', sourceOrigin: 'https://example.com', format: 'png',
+      width: 64, height: 48, agentId: agent.id, agentName: 'windows_agent', destinationProfileId: 'default',
+    } }]);
     expect(history.body).not.toContain('signature');
   } finally {
     await app.close();

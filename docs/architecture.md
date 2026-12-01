@@ -19,6 +19,9 @@ pause/resume/retry/cancel, three priority levels, and progress with an explicit
 unknown-size state. Known-size transfers show an estimated remaining time.
 History shows job IDs, activity time, transfer state, attempt count, and retry
 schedule; JSON and CSV exports contain metadata only and never source URLs.
+Safe source origin, media dimensions, format, agent, and destination context are
+copied into the job so history remains understandable after encrypted source
+URLs and their scans expire.
 Completed downloads expose explicit Open file and Open folder requests that
 are validated by the Windows agent's local receipt.
 
@@ -47,6 +50,8 @@ JSON error responses contain a stable `code`.
 | POST /jobs/:id/pause | Extension | Stop an active transfer and hold the job |
 | POST /jobs/:id/retry | Extension | Resume or retry a valid source |
 | POST /jobs/:id/priority | Extension | Change priority for an owned queued or paused job |
+| POST /jobs/:id/target | Extension | Move queued or paused work to a compatible agent profile |
+| POST /jobs/bulk | Extension | Atomically pause, retry, or cancel up to 100 owned jobs |
 | DELETE /jobs | Extension | Delete the caller's finished history |
 | POST /jobs/:id/open | Extension | Request opening a completed file or folder |
 | POST /agent/actions/lease | Agent | Consume a time-limited open action |

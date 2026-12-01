@@ -3,7 +3,7 @@ import Fastify, { type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
 import { z } from 'zod';
-import { agents, candidate, claimInput, job, jobInput, jobPriority, kind, lease, leaseReport, pairing, profileId, scanInput, scanResult, sourceUrl, uuid } from '@mediahunter/contracts';
+import { agents, candidate, claimInput, job, jobBulkInput, jobBulkResult, jobInput, jobPriority, jobTargetInput, kind, lease, leaseReport, pairing, profileId, scanInput, scanResult, sourceUrl, uuid } from '@mediahunter/contracts';
 import { hash, secret, type Store } from './store.ts';
 import { automaticRetryDelay, shouldRetryAutomatically } from './retry.ts';
 
@@ -12,11 +12,11 @@ const leaseDuration = 45_000;
 const terminal = "('completed','failed','canceled','rescan_required')";
 const publicJob = `id, state, bytes_downloaded AS bytesDownloaded, error_code AS errorCode,
   total_bytes AS totalBytes, purpose, formats_json, priority, attempts, next_attempt_at AS nextAttemptAt,
-  created AS createdAt, updated AS updatedAt`;
-const formatJob = (value: unknown) => {
-  const row = value as { formats_json?: string };
-  return job.parse({ ...row, formats: row.formats_json ? JSON.parse(row.formats_json) : undefined });
-};
+  created AS createdAt, updated AS updatedAt, media_type AS contextMediaType, delivery AS contextDelivery,
+  agent AS contextAgentId, destination_profile_id AS contextDestinationProfileId,
+  source_origin AS contextSourceOrigin, context_json AS contextMetadata,
+  (SELECT d.name FROM devices d WHERE d.id=jobs.agent) AS contextAgentName,
+  (SELECT d.last_seen FROM devices d WHERE d.id=jobs.agent) AS contextAgentLastSeen`;
 
 class ApiError extends Error {
   readonly status: number;
@@ -32,6 +32,25 @@ class ApiError extends Error {
 export async function buildApp(store: Store, allowedOrigins: string[] = [], now = Date.now,
   retention = { sourceTTL: 30 * minute, historyTTL: 30 * 24 * 60 * minute }) {
   const { db } = store;
+  const formatJob = (value: unknown) => {
+    const row = value as { formats_json?: string; contextMetadata?: string; contextAgentLastSeen?: number;
+      contextMediaType?: string; contextDelivery?: string; contextSourceOrigin?: string; contextAgentId?: string;
+      contextAgentName?: string; contextDestinationProfileId?: string };
+    const metadata = row.contextMetadata ? JSON.parse(row.contextMetadata) as { format?: string | null; width?: number | null; height?: number | null } : undefined;
+    const context = row.contextSourceOrigin ? {
+      mediaType: row.contextMediaType,
+      delivery: row.contextDelivery,
+      sourceOrigin: row.contextSourceOrigin,
+      format: metadata?.format ?? null,
+      width: metadata?.width ?? null,
+      height: metadata?.height ?? null,
+      agentId: row.contextAgentId,
+      agentName: row.contextAgentName,
+      agentOnline: (row.contextAgentLastSeen ?? 0) > now() - minute,
+      destinationProfileId: row.contextDestinationProfileId,
+    } : undefined;
+    return job.parse({ ...row, formats: row.formats_json ? JSON.parse(row.formats_json) : undefined, context });
+  };
   const app = Fastify({ bodyLimit: 512 * 1024, logger: false, requestTimeout: 15_000, connectionTimeout: 15_000 });
   await app.register(cors, { origin: allowedOrigins, methods: ['GET', 'POST', 'DELETE'], allowedHeaders: ['Content-Type', 'Authorization'] });
   await app.register(rateLimit, { global: true, max: 300, timeWindow: minute });
@@ -133,8 +152,8 @@ export async function buildApp(store: Store, allowedOrigins: string[] = [], now 
         return formatJob(existing);
       }
       const time = now();
-      const source = db.prepare(`SELECT c.metadata FROM candidates c JOIN scans s ON s.id=c.scan_id
-        WHERE c.id=? AND s.owner=? AND s.expires>?`).get(input.candidateId, owner, time) as { metadata: string } | undefined;
+      const source = db.prepare(`SELECT c.metadata,s.page_origin FROM candidates c JOIN scans s ON s.id=c.scan_id
+        WHERE c.id=? AND s.owner=? AND s.expires>?`).get(input.candidateId, owner, time) as { metadata: string; page_origin: string } | undefined;
       if (!source) throw new ApiError(404, 'SCAN_EXPIRED_OR_MISSING');
       const agent = db.prepare("SELECT profiles_json FROM devices WHERE id=? AND kind='windows_agent' AND revoked IS NULL").get(input.targetAgentId) as { profiles_json: string } | undefined;
       if (!agent) throw new ApiError(404, 'AGENT_NOT_FOUND');
@@ -148,10 +167,10 @@ export async function buildApp(store: Store, allowedOrigins: string[] = [], now 
       const count = db.prepare(`SELECT count(*) AS count FROM jobs WHERE owner=? AND state NOT IN ${terminal}`).get(owner) as { count: number };
       if (count.count >= 200) throw new ApiError(429, 'QUEUE_LIMIT');
       const id = randomUUID();
-      db.prepare(`INSERT INTO jobs (id,owner,agent,candidate_id,media_type,idempotency_key,created,updated,delivery,purpose,requested_format,destination_profile_id,priority)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, owner, input.targetAgentId, input.candidateId, metadata.mediaType,
+      db.prepare(`INSERT INTO jobs (id,owner,agent,candidate_id,media_type,idempotency_key,created,updated,delivery,purpose,requested_format,destination_profile_id,priority,source_origin,context_json)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, owner, input.targetAgentId, input.candidateId, metadata.mediaType,
           input.idempotencyKey, time, time, metadata.delivery ?? 'direct', input.purpose, input.requestedFormat ?? null,
-          input.destinationProfileId, input.priority);
+          input.destinationProfileId, input.priority, source.page_origin, source.metadata);
       return formatJob(db.prepare(`SELECT ${publicJob} FROM jobs WHERE id=?`).get(id));
     }).immediate();
   });
@@ -181,18 +200,54 @@ export async function buildApp(store: Store, allowedOrigins: string[] = [], now 
     return formatJob(db.prepare(`SELECT ${publicJob} FROM jobs WHERE id=?`).get(id));
   });
 
+  app.post(path + '/jobs/:id/target', request => {
+    const owner = authenticate(request, 'extension');
+    const { id } = z.object({ id: uuid }).parse(request.params);
+    const input = jobTargetInput.parse(request.body);
+    const target = db.prepare("SELECT profiles_json FROM devices WHERE id=? AND kind='windows_agent' AND revoked IS NULL")
+      .get(input.targetAgentId) as { profiles_json: string } | undefined;
+    if (!target) throw new ApiError(404, 'AGENT_NOT_FOUND');
+    if (!z.array(profileId).parse(JSON.parse(target.profiles_json)).includes(input.destinationProfileId)) {
+      throw new ApiError(400, 'DESTINATION_NOT_AVAILABLE');
+    }
+    const changed = db.prepare("UPDATE jobs SET agent=?,destination_profile_id=?,updated=? WHERE id=? AND owner=? AND state IN ('queued','paused')")
+      .run(input.targetAgentId, input.destinationProfileId, now(), id, owner);
+    if (!changed.changes) throw new ApiError(409, 'JOB_TARGET_UNAVAILABLE');
+    return formatJob(db.prepare(`SELECT ${publicJob} FROM jobs WHERE id=?`).get(id));
+  });
+
+  const applyQueueAction = (owner: string, id: string, action: 'pause' | 'retry' | 'cancel', time: number) => {
+    if (action === 'cancel') return db.prepare(`UPDATE jobs SET state='canceled', lease_id=NULL, lease_until=NULL, updated=?
+      WHERE id=? AND owner=? AND state NOT IN ${terminal}`).run(time, id, owner);
+    if (action === 'pause') return db.prepare("UPDATE jobs SET state='paused',lease_id=NULL,lease_until=NULL,updated=? WHERE id=? AND owner=? AND state IN ('queued','leased','downloading')")
+      .run(time, id, owner);
+    return db.prepare(`UPDATE jobs SET state='queued',attempts=0,bytes_downloaded=0,total_bytes=NULL,error_code=NULL,formats_json=NULL,
+      lease_id=NULL,lease_until=NULL,next_attempt_at=NULL,updated=? WHERE id=? AND owner=? AND
+      (state IN ('paused','failed') OR (state='queued' AND next_attempt_at IS NOT NULL)) AND candidate_id IN
+      (SELECT c.id FROM candidates c JOIN scans s ON s.id=c.scan_id WHERE s.expires>?)`).run(time, id, owner, time);
+  };
+
+  app.post(path + '/jobs/bulk', request => {
+    const owner = authenticate(request, 'extension');
+    const input = jobBulkInput.parse(request.body);
+    const time = now();
+    clean.immediate(time);
+    return db.transaction(() => {
+      for (const id of input.ids) {
+        if (!applyQueueAction(owner, id, input.action, time).changes) throw new ApiError(409, 'BULK_ACTION_UNAVAILABLE');
+      }
+      const updated = input.ids.map(id => formatJob(db.prepare(`SELECT ${publicJob} FROM jobs WHERE id=?`).get(id)));
+      return jobBulkResult.parse({ updated });
+    }).immediate();
+  });
+
   for (const action of ['pause', 'retry'] as const) {
     app.post(path + '/jobs/:id/' + action, request => {
       const owner = authenticate(request, 'extension');
       const { id } = z.object({ id: uuid }).parse(request.params);
       const time = now();
       clean.immediate(time);
-      const changed = action === 'pause'
-        ? db.prepare("UPDATE jobs SET state='paused',lease_id=NULL,lease_until=NULL,updated=? WHERE id=? AND owner=? AND state IN ('queued','leased','downloading')").run(time, id, owner)
-        : db.prepare(`UPDATE jobs SET state='queued',attempts=0,bytes_downloaded=0,total_bytes=NULL,error_code=NULL,formats_json=NULL,
-          lease_id=NULL,lease_until=NULL,next_attempt_at=NULL,updated=? WHERE id=? AND owner=? AND
-          (state IN ('paused','failed') OR (state='queued' AND next_attempt_at IS NOT NULL)) AND candidate_id IN
-          (SELECT c.id FROM candidates c JOIN scans s ON s.id=c.scan_id WHERE s.expires>?)`).run(time, id, owner, time);
+      const changed = applyQueueAction(owner, id, action, time);
       if (!changed.changes) throw new ApiError(409, 'JOB_ACTION_UNAVAILABLE');
       return formatJob(db.prepare(`SELECT ${publicJob} FROM jobs WHERE id=?`).get(id));
     });

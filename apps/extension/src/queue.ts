@@ -79,9 +79,24 @@ export function matchesQueueFilter(entry: QueueJob, filter: QueueFilter): boolea
 export function searchQueueJob(entry: QueueJob, query: string): boolean {
   const normalized = query.trim().toLocaleLowerCase();
   if (!normalized) return true;
+  const context = entry.context;
   const terms = [entry.id, entry.state, queueStateLabel(entry), entry.priority, queuePriorityLabel(entry.priority), entry.errorCode ?? '',
-    queueErrorDescription(entry.errorCode) ?? '', entry.purpose ?? 'download'];
+    queueErrorDescription(entry.errorCode) ?? '', entry.purpose ?? 'download', context?.mediaType ?? '', context?.delivery ?? '',
+    context?.sourceOrigin ?? '', context?.format ?? '', context?.agentName ?? '', context?.destinationProfileId ?? ''];
   return terms.some(term => term.toLocaleLowerCase().includes(normalized));
+}
+
+export function queueJobTitle(entry: QueueJob): string {
+  if (!entry.context) return `Task ${entry.id.slice(0, 8)}`;
+  const type = entry.context.mediaType === 'video' ? 'Video' : 'Image';
+  return `${type} from ${new URL(entry.context.sourceOrigin).hostname}`;
+}
+
+export function queueJobContext(entry: QueueJob): string | undefined {
+  if (!entry.context) return undefined;
+  const resolution = entry.context.width && entry.context.height ? `${entry.context.width} × ${entry.context.height}` : 'Unknown resolution';
+  const format = entry.context.format?.toUpperCase() ?? entry.context.delivery.toUpperCase();
+  return `${format} · ${resolution} · ${entry.context.agentName} / ${entry.context.destinationProfileId}`;
 }
 
 export function queueFilterCount(jobs: QueueJob[], filter: QueueFilter): number {

@@ -102,3 +102,48 @@ test('changes priority only for queued jobs owned by the caller', async () => {
     fixture.store.db.close();
   }
 });
+
+test('applies bulk queue actions atomically and rolls back mixed eligibility', async () => {
+  const fixture = await setup();
+  try {
+    const first = await fixture.queue('normal');
+    const second = await fixture.queue('normal');
+    const paused = await fixture.post('/jobs/bulk', { ids: [first.id, second.id], action: 'pause' });
+    expect(paused.statusCode).toBe(200);
+    expect(paused.json<{ updated: { state: string }[] }>().updated.map(entry => entry.state)).toEqual(['paused', 'paused']);
+
+    await fixture.post('/jobs/' + second.id + '/retry', {});
+    const rejected = await fixture.post('/jobs/bulk', { ids: [first.id, second.id], action: 'retry' });
+    expect(rejected.statusCode).toBe(409);
+    const history = await fixture.app.inject({ url: '/api/v1/jobs', headers: { authorization: 'Bearer ' + 'a'.repeat(64) } });
+    expect(history.json<{ id: string; state: string }[]>().find(entry => entry.id === first.id)?.state).toBe('paused');
+  } finally {
+    await fixture.app.close();
+    fixture.store.db.close();
+  }
+});
+
+test('reassigns waiting work to a compatible agent and fences active work', async () => {
+  const fixture = await setup();
+  const replacement = { id: randomUUID(), token: 'd'.repeat(64) };
+  try {
+    fixture.store.db.prepare('INSERT INTO devices (id,kind,name,token_hash,last_seen,profiles_json) VALUES (?,?,?,?,?,?)')
+      .run(replacement.id, 'windows_agent', 'Archive PC', hash(replacement.token), Date.now(), '["archive"]');
+    const queued = await fixture.queue('normal');
+    const moved = await fixture.post('/jobs/' + queued.id + '/target', {
+      targetAgentId: replacement.id, destinationProfileId: 'archive',
+    });
+    expect(moved.json()).toMatchObject({ context: {
+      agentId: replacement.id, agentName: 'Archive PC', destinationProfileId: 'archive',
+    } });
+    expect((await fixture.post('/agent/jobs/lease', {}, fixture.agent.token)).json()).toBeNull();
+    const lease = (await fixture.post('/agent/jobs/lease', { profiles: ['archive'] }, replacement.token)).json<{ id: string }>();
+    expect(lease.id).toBe(queued.id);
+    expect((await fixture.post('/jobs/' + queued.id + '/target', {
+      targetAgentId: fixture.agent.id, destinationProfileId: 'default',
+    })).statusCode).toBe(409);
+  } finally {
+    await fixture.app.close();
+    fixture.store.db.close();
+  }
+});
