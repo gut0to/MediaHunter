@@ -12,11 +12,12 @@ const leaseDuration = 45_000;
 const terminal = "('completed','failed','canceled','rescan_required')";
 const publicJob = `id, state, bytes_downloaded AS bytesDownloaded, error_code AS errorCode,
   total_bytes AS totalBytes, purpose, formats_json, priority, attempts, next_attempt_at AS nextAttemptAt,
-  created AS createdAt, updated AS updatedAt`;
-const formatJob = (value: unknown) => {
-  const row = value as { formats_json?: string };
-  return job.parse({ ...row, formats: row.formats_json ? JSON.parse(row.formats_json) : undefined });
-};
+  created AS createdAt, updated AS updatedAt, media_type AS contextMediaType, delivery AS contextDelivery,
+  agent AS contextAgentId, destination_profile_id AS contextDestinationProfileId,
+  (SELECT s.page_origin FROM candidates c JOIN scans s ON s.id=c.scan_id WHERE c.id=jobs.candidate_id) AS contextSourceOrigin,
+  (SELECT c.metadata FROM candidates c WHERE c.id=jobs.candidate_id) AS contextMetadata,
+  (SELECT d.name FROM devices d WHERE d.id=jobs.agent) AS contextAgentName,
+  (SELECT d.last_seen FROM devices d WHERE d.id=jobs.agent) AS contextAgentLastSeen`;
 
 class ApiError extends Error {
   readonly status: number;
@@ -32,6 +33,25 @@ class ApiError extends Error {
 export async function buildApp(store: Store, allowedOrigins: string[] = [], now = Date.now,
   retention = { sourceTTL: 30 * minute, historyTTL: 30 * 24 * 60 * minute }) {
   const { db } = store;
+  const formatJob = (value: unknown) => {
+    const row = value as { formats_json?: string; contextMetadata?: string; contextAgentLastSeen?: number;
+      contextMediaType?: string; contextDelivery?: string; contextSourceOrigin?: string; contextAgentId?: string;
+      contextAgentName?: string; contextDestinationProfileId?: string };
+    const metadata = row.contextMetadata ? JSON.parse(row.contextMetadata) as { format?: string | null; width?: number | null; height?: number | null } : undefined;
+    const context = row.contextSourceOrigin ? {
+      mediaType: row.contextMediaType,
+      delivery: row.contextDelivery,
+      sourceOrigin: row.contextSourceOrigin,
+      format: metadata?.format ?? null,
+      width: metadata?.width ?? null,
+      height: metadata?.height ?? null,
+      agentId: row.contextAgentId,
+      agentName: row.contextAgentName,
+      agentOnline: (row.contextAgentLastSeen ?? 0) > now() - minute,
+      destinationProfileId: row.contextDestinationProfileId,
+    } : undefined;
+    return job.parse({ ...row, formats: row.formats_json ? JSON.parse(row.formats_json) : undefined, context });
+  };
   const app = Fastify({ bodyLimit: 512 * 1024, logger: false, requestTimeout: 15_000, connectionTimeout: 15_000 });
   await app.register(cors, { origin: allowedOrigins, methods: ['GET', 'POST', 'DELETE'], allowedHeaders: ['Content-Type', 'Authorization'] });
   await app.register(rateLimit, { global: true, max: 300, timeWindow: minute });
