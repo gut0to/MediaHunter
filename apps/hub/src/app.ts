@@ -3,7 +3,7 @@ import Fastify, { type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
 import { z } from 'zod';
-import { agents, candidate, claimInput, job, jobInput, jobPriority, kind, lease, leaseReport, pairing, profileId, scanInput, scanResult, sourceUrl, uuid } from '@mediahunter/contracts';
+import { agents, candidate, claimInput, job, jobBulkInput, jobBulkResult, jobInput, jobPriority, kind, lease, leaseReport, pairing, profileId, scanInput, scanResult, sourceUrl, uuid } from '@mediahunter/contracts';
 import { hash, secret, type Store } from './store.ts';
 import { automaticRetryDelay, shouldRetryAutomatically } from './retry.ts';
 
@@ -201,18 +201,38 @@ export async function buildApp(store: Store, allowedOrigins: string[] = [], now 
     return formatJob(db.prepare(`SELECT ${publicJob} FROM jobs WHERE id=?`).get(id));
   });
 
+  const applyQueueAction = (owner: string, id: string, action: 'pause' | 'retry' | 'cancel', time: number) => {
+    if (action === 'cancel') return db.prepare(`UPDATE jobs SET state='canceled', lease_id=NULL, lease_until=NULL, updated=?
+      WHERE id=? AND owner=? AND state NOT IN ${terminal}`).run(time, id, owner);
+    if (action === 'pause') return db.prepare("UPDATE jobs SET state='paused',lease_id=NULL,lease_until=NULL,updated=? WHERE id=? AND owner=? AND state IN ('queued','leased','downloading')")
+      .run(time, id, owner);
+    return db.prepare(`UPDATE jobs SET state='queued',attempts=0,bytes_downloaded=0,total_bytes=NULL,error_code=NULL,formats_json=NULL,
+      lease_id=NULL,lease_until=NULL,next_attempt_at=NULL,updated=? WHERE id=? AND owner=? AND
+      (state IN ('paused','failed') OR (state='queued' AND next_attempt_at IS NOT NULL)) AND candidate_id IN
+      (SELECT c.id FROM candidates c JOIN scans s ON s.id=c.scan_id WHERE s.expires>?)`).run(time, id, owner, time);
+  };
+
+  app.post(path + '/jobs/bulk', request => {
+    const owner = authenticate(request, 'extension');
+    const input = jobBulkInput.parse(request.body);
+    const time = now();
+    clean.immediate(time);
+    return db.transaction(() => {
+      for (const id of input.ids) {
+        if (!applyQueueAction(owner, id, input.action, time).changes) throw new ApiError(409, 'BULK_ACTION_UNAVAILABLE');
+      }
+      const updated = input.ids.map(id => formatJob(db.prepare(`SELECT ${publicJob} FROM jobs WHERE id=?`).get(id)));
+      return jobBulkResult.parse({ updated });
+    }).immediate();
+  });
+
   for (const action of ['pause', 'retry'] as const) {
     app.post(path + '/jobs/:id/' + action, request => {
       const owner = authenticate(request, 'extension');
       const { id } = z.object({ id: uuid }).parse(request.params);
       const time = now();
       clean.immediate(time);
-      const changed = action === 'pause'
-        ? db.prepare("UPDATE jobs SET state='paused',lease_id=NULL,lease_until=NULL,updated=? WHERE id=? AND owner=? AND state IN ('queued','leased','downloading')").run(time, id, owner)
-        : db.prepare(`UPDATE jobs SET state='queued',attempts=0,bytes_downloaded=0,total_bytes=NULL,error_code=NULL,formats_json=NULL,
-          lease_id=NULL,lease_until=NULL,next_attempt_at=NULL,updated=? WHERE id=? AND owner=? AND
-          (state IN ('paused','failed') OR (state='queued' AND next_attempt_at IS NOT NULL)) AND candidate_id IN
-          (SELECT c.id FROM candidates c JOIN scans s ON s.id=c.scan_id WHERE s.expires>?)`).run(time, id, owner, time);
+      const changed = applyQueueAction(owner, id, action, time);
       if (!changed.changes) throw new ApiError(409, 'JOB_ACTION_UNAVAILABLE');
       return formatJob(db.prepare(`SELECT ${publicJob} FROM jobs WHERE id=?`).get(id));
     });
