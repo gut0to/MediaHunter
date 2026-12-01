@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
-import { agents, candidate, claimInput, error, job, pairing, scanResult, uuid, type Candidate } from '@mediahunter/contracts';
+import { agents, candidate, claimInput, error, job, jobBulkResult, pairing, scanResult, uuid, type Candidate } from '@mediahunter/contracts';
 import { discover } from './discovery';
 import { groupVariants } from './quality';
 import { DownloadsQueue } from './DownloadsQueue';
 import { historyCsv } from './history';
 import type { QueueAction } from './queue';
+import { sampleTransferRates, type TransferSample } from './telemetry';
 import { parseExtensionPreferences, preferencesForHub, preferencesWithHub, type ExtensionPreferenceStore } from './preferences';
 import './style.css';
 
@@ -52,8 +53,8 @@ function Popup() {
   const [devices, setDevices] = useState<Agent[]>([]);
   const [target, setTarget] = useState('');
   const [jobs, setJobs] = useState<Job[]>([]);
-  const [rates,setRates]=useState<Record<string,number>>({});
-  const previous=useRef<{time:number;jobs:Job[]}>({time:Date.now(),jobs:[]});
+  const [rates, setRates] = useState<Record<string, number>>({});
+  const previous = useRef<TransferSample>({ time: Date.now(), jobs: [], rates: {} });
   const [queued, setQueued] = useState<string[]>([]);
   const [keys] = useState(() => new Map<string, string>());
   const [online, setOnline] = useState(false);
@@ -152,12 +153,8 @@ function Popup() {
         setTarget(value => nextDevices.some(agent => agent.id === value) ? value : nextDevices[0]?.id ?? '');
         const nextJobs=job.array().parse(jobResponse);
         const time=Date.now();
-        const seconds=(time-previous.current.time)/1000;
-        setRates(Object.fromEntries(nextJobs.map(item=>{
-          const old=previous.current.jobs.find(entry=>entry.id===item.id);
-          return [item.id,old&&seconds>0?Math.max(0,(item.bytesDownloaded-old.bytesDownloaded)/seconds):0];
-        })));
-        previous.current={time,jobs:nextJobs};
+        previous.current = sampleTransferRates(previous.current, nextJobs, time);
+        setRates(previous.current.rates);
         setJobs(nextJobs);
       } catch {
         if (!closed) setOnline(false);
@@ -321,11 +318,10 @@ function Popup() {
   function applyQueueAction(ids: string[], action: QueueAction) {
     if (!connection || !ids.length) return;
     void run(async () => {
-      const outcomes = await Promise.allSettled(ids.map(async id => job.parse(await api(connection, `/jobs/${id}/${action}`, {}))));
-      const updates = outcomes.flatMap(outcome => outcome.status === 'fulfilled' ? [outcome.value] : []);
-      if (updates.length) setJobs(current => current.map(entry => updates.find(update => update.id === entry.id) ?? entry));
-      const failed = outcomes.length - updates.length;
-      if (failed) throw new Error(`${failed} of ${outcomes.length} queue actions could not be completed.`);
+      const updates = ids.length === 1
+        ? [job.parse(await api(connection, `/jobs/${ids[0]}/${action}`, {}))]
+        : jobBulkResult.parse(await api(connection, '/jobs/bulk', { ids, action })).updated;
+      setJobs(current => current.map(entry => updates.find(update => update.id === entry.id) ?? entry));
       setMessage(ids.length === 1 ? 'Download updated.' : `${ids.length} downloads updated.`);
     });
   }
@@ -336,6 +332,15 @@ function Popup() {
       const updated = job.parse(await api(connection, `/jobs/${id}/priority`, { priority: nextPriority }));
       setJobs(current => current.map(entry => entry.id === updated.id ? updated : entry));
       setMessage('Download priority updated.');
+    });
+  }
+
+  function applyTarget(id: string, targetAgentId: string, destinationProfileId: string) {
+    if (!connection) return;
+    void run(async () => {
+      const updated = job.parse(await api(connection, `/jobs/${id}/target`, { targetAgentId, destinationProfileId }));
+      setJobs(current => current.map(entry => entry.id === updated.id ? updated : entry));
+      setMessage('Download destination updated.');
     });
   }
 
@@ -395,9 +400,9 @@ function Popup() {
         <option value="normal">Normal</option>
         <option value="low">Low</option>
       </select></label>
-      <DownloadsQueue jobs={jobs} rates={rates} online={online} busy={busy}
+      <DownloadsQueue jobs={jobs} rates={rates} online={online} busy={busy} agents={devices}
         onAction={(id, action) => applyQueueAction([id], action)}
-        onBulkAction={applyQueueAction} onPriority={applyPriority} onOpen={requestOpen} onExport={exportHistory} onClear={clearHistory} />
+        onBulkAction={applyQueueAction} onPriority={applyPriority} onTarget={applyTarget} onOpen={requestOpen} onExport={exportHistory} onClear={clearHistory} />
       <button className="secondary" onClick={() => setAdvanced(!advanced)} aria-expanded={advanced}>Capture options</button>
       {advanced && <section>
         <label>Extra media origins<input value={allowedHosts} onChange={event => setAllowedHosts(event.target.value)} placeholder="https://media.example.net" /></label>
